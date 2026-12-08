@@ -75,27 +75,58 @@ const plane = new THREE.Mesh(new THREE.PlaneGeometry(PLANE_W, PLANE_H), mat);
 const cw = bloom.canvas.width, ch = bloom.canvas.height;
 plane.position.set(ANCHOR.x - (BASE_PX.x - cw / 2) / cw * PLANE_W, ANCHOR.y + (BASE_PX.y - ch / 2) / ch * PLANE_H, 0.01);
 
-// ---- 防抖：小幅抖動大量壓平，真的移動時快速跟上 ----
-// 花序長在辨識圖上方，辨識的一點點角度誤差到花序末端會被放大，所以另外做一層平滑。
+// ---- 防抖 ----
+// 花序長在辨識圖上方，辨識的一點點角度誤差到花序末端會被放大。
+// 手機辨識平面圖時，常會「突然跳一下」（角度判斷忽左忽右），一般平滑擋不住這種突跳。
+// 所以分兩步：
+//   1. 去除突跳：比對最近幾次辨識的角度，偶爾一兩次跳開的結果直接丟掉。
+//   2. 平滑：不動時大量壓平，真的移動時才加快跟上。
+const STAB_N = 5;                 // 參考最近幾次辨識結果（越多越穩，但移動時越慢）
 const stab = {
+  hist: [], last: null,
   p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3(),
-  np: new THREE.Vector3(), nq: new THREE.Quaternion(), ns: new THREE.Vector3(),
+  rp: new THREE.Vector3(), rq: new THREE.Quaternion(), rs: new THREE.Vector3(),
   has: false,
 };
+function robustPose() {
+  const H = stab.hist;
+  // 位置的雜訊小，直接用最新一次的結果，移動時才不會落後；角度才需要去突跳
+  const L = H[H.length - 1];
+  stab.rp.copy(L.p); stab.rs.copy(L.s);
+  // 角度：找出跟其他結果最接近的那一個（中心點），再把離它不遠的幾個平均
+  let best = 0, bestSum = Infinity;
+  H.forEach((h, i) => { let sum = 0; H.forEach(o => { sum += h.q.angleTo(o.q); }); if (sum < bestSum) { bestSum = sum; best = i; } });
+  const c = H[best].q;
+  let x = 0, y = 0, z = 0, w = 0;
+  H.forEach(h => {
+    if (h.q.angleTo(c) > 0.06) return;                   // 跳太遠的當成雜訊
+    const sgn = (h.q.x * c.x + h.q.y * c.y + h.q.z * c.z + h.q.w * c.w) < 0 ? -1 : 1;
+    x += sgn * h.q.x; y += sgn * h.q.y; z += sgn * h.q.z; w += sgn * h.q.w;
+  });
+  stab.rq.set(x, y, z, w).normalize();
+}
 function stabilize(src, dst, dt) {
-  if (!src.visible) { dst.visible = false; stab.has = false; return; }
-  src.matrix.decompose(stab.np, stab.nq, stab.ns);
+  if (!src.visible) { dst.visible = false; stab.has = false; stab.hist.length = 0; stab.last = null; return; }
+  // 只有辨識結果真的更新時才記錄（畫面更新比辨識快）
+  const e = src.matrix.elements;
+  if (!stab.last || e.some((v, i) => v !== stab.last[i])) {
+    stab.last = e.slice();
+    const h = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
+    src.matrix.decompose(h.p, h.q, h.s);
+    stab.hist.push(h); if (stab.hist.length > STAB_N) stab.hist.shift();
+  }
+  robustPose();
   if (!stab.has) {
-    stab.p.copy(stab.np); stab.q.copy(stab.nq); stab.s.copy(stab.ns); stab.has = true;
+    stab.p.copy(stab.rp); stab.q.copy(stab.rq); stab.s.copy(stab.rs); stab.has = true;
   } else {
-    const unit = stab.ns.x || 1;                                    // 辨識圖寬在畫面空間的大小
-    const dx = (stab.np.x - stab.p.x) / unit, dy = (stab.np.y - stab.p.y) / unit;
-    const dz = (stab.np.z - stab.p.z) / unit;                       // 深度方向的抖動最大，權重放低
+    const unit = stab.rs.x || 1;                                   // 辨識圖寬在畫面空間的大小
+    const dx = (stab.rp.x - stab.p.x) / unit, dy = (stab.rp.y - stab.p.y) / unit;
+    const dz = (stab.rp.z - stab.p.z) / unit;                      // 深度方向誤差最大，權重放低
     const move = Math.hypot(dx, dy, dz * 0.25);
-    const turn = stab.q.angleTo(stab.nq);
-    let a = THREE.MathUtils.clamp(0.05 + move * 6 + turn * 2.5, 0.05, 1);
-    a = 1 - Math.pow(1 - a, Math.min(dt, 0.1) * 60);               // 跟幀率無關
-    stab.p.lerp(stab.np, a); stab.q.slerp(stab.nq, a); stab.s.lerp(stab.ns, a);
+    const turn = stab.q.angleTo(stab.rq);
+    let a = THREE.MathUtils.clamp(0.03 + move * 4 + turn * 1.5, 0.03, 1);
+    a = 1 - Math.pow(1 - a, Math.min(dt, 0.1) * 60);              // 跟幀率無關
+    stab.p.lerp(stab.rp, a); stab.q.slerp(stab.rq, a); stab.s.lerp(stab.rs, a);
   }
   dst.matrix.compose(stab.p, stab.q, stab.s);
   dst.visible = true;
