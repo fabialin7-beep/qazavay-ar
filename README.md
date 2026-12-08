@@ -18,7 +18,7 @@
 ## 可以調整的地方
 
 - `index.html` 的 `ANCHOR`：花序長出來的位置，也就是枝條頂端，以辨識圖寬度 = 1 為單位。
-- `index.html` 的 `TRACK`：追蹤平滑度的三種模式。開始畫面可以切換，也可以用網址參數 `?track=steady|balanced|responsive` 指定。
+- `index.html` 的 `TRACK` 和 `stabilize()`：MindAR 的追蹤平滑度，加上另一層防抖（小幅抖動壓平、真的移動時快速跟上）。
 - `bloom.js` 的 `SIZE_BOOST`：花和果的放大倍率，1 是實際比例。
 - `bloom.js` 的 `TIMELINE`：各階段的字幕和時間。
 

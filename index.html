@@ -43,7 +43,6 @@
   <p>按下開始後，打開立體卡，把手機鏡頭對準立起來的大葉楠葉子，看看花穗怎麼長出來、開花、結果。</p>
   <img src="assets/target.png" alt="辨識圖：立體卡上的大葉楠葉片">
   <button id="go">開始 AR</button>
-  <label style="font-size:14px">追蹤模式：<select id="track" style="font:inherit;font-size:16px;padding:4px 8px;border-radius:8px"></select></label>
   <p style="font-size:13px;opacity:.7">測試用：可以在電腦上打開 <a href="assets/target.png" target="_blank">辨識圖</a>，用手機對著螢幕掃。<br>
   沒有鏡頭的話可以看 <a href="?demo=1">動畫預覽</a>。</p>
 </div>
@@ -60,14 +59,9 @@ import { createBloom, TIMELINE, DURATION, PLANE_W, PLANE_H, BASE_PX } from './bl
 // 辨識圖 = 設計師「大葉楠去背」的葉冠部分
 const ANCHOR = { x: -0.0145, y: -0.028 };   // 立體卡枝條頂端（兩組葉子交會處）
 
-// 追蹤平滑度：數值越平滑越不抖，但移動時越容易「拖在後面」脫離枝條
-const TRACK = {
-  steady:     { filterMinCF: 0.0005, filterBeta: 30,   label: '穩定（較不抖、較會拖）' },
-  balanced:   { filterMinCF: 0.001,  filterBeta: 300,  label: '平衡' },
-  responsive: { filterMinCF: 0.001,  filterBeta: 1000, label: '跟手（貼緊枝條、較會抖）' },
-};
+// MindAR 內建的追蹤平滑度（平衡）
+const TRACK = { filterMinCF: 0.001, filterBeta: 300 };
 const params = new URLSearchParams(location.search);
-const trackMode = TRACK[params.get('track')] ? params.get('track') : 'balanced';
 
 const $ = id => document.getElementById(id);
 const bloom = createBloom();
@@ -79,9 +73,31 @@ const plane = new THREE.Mesh(new THREE.PlaneGeometry(PLANE_W, PLANE_H), mat);
 const cw = bloom.canvas.width, ch = bloom.canvas.height;
 plane.position.set(ANCHOR.x - (BASE_PX.x - cw / 2) / cw * PLANE_W, ANCHOR.y + (BASE_PX.y - ch / 2) / ch * PLANE_H, 0.01);
 
-const sel = $('track');
-Object.entries(TRACK).forEach(([k, v]) => sel.add(new Option(v.label, k, false, k === trackMode)));
-sel.onchange = () => { params.set('track', sel.value); location.search = params.toString(); };
+// ---- 防抖：小幅抖動大量壓平，真的移動時快速跟上 ----
+// 花序長在辨識圖上方，辨識的一點點角度誤差到花序末端會被放大，所以另外做一層平滑。
+const stab = {
+  p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3(),
+  np: new THREE.Vector3(), nq: new THREE.Quaternion(), ns: new THREE.Vector3(),
+  has: false,
+};
+function stabilize(src, dst, dt) {
+  if (!src.visible) { dst.visible = false; stab.has = false; return; }
+  src.matrix.decompose(stab.np, stab.nq, stab.ns);
+  if (!stab.has) {
+    stab.p.copy(stab.np); stab.q.copy(stab.nq); stab.s.copy(stab.ns); stab.has = true;
+  } else {
+    const unit = stab.ns.x || 1;                                    // 辨識圖寬在畫面空間的大小
+    const dx = (stab.np.x - stab.p.x) / unit, dy = (stab.np.y - stab.p.y) / unit;
+    const dz = (stab.np.z - stab.p.z) / unit;                       // 深度方向的抖動最大，權重放低
+    const move = Math.hypot(dx, dy, dz * 0.25);
+    const turn = stab.q.angleTo(stab.nq);
+    let a = THREE.MathUtils.clamp(0.05 + move * 6 + turn * 2.5, 0.05, 1);
+    a = 1 - Math.pow(1 - a, Math.min(dt, 0.1) * 60);               // 跟幀率無關
+    stab.p.lerp(stab.np, a); stab.q.slerp(stab.nq, a); stab.s.lerp(stab.ns, a);
+  }
+  dst.matrix.compose(stab.p, stab.q, stab.s);
+  dst.visible = true;
+}
 
 let t = 0, playing = false, lastCap = -1;
 function setCaption() {
@@ -135,16 +151,23 @@ if (demo) {
       const mindar = new MindARThree({
         container: $('ar'), imageTargetSrc: 'assets/target.mind',
         uiScanning: 'no', uiLoading: 'yes', uiError: 'yes',
-        filterMinCF: TRACK[trackMode].filterMinCF, filterBeta: TRACK[trackMode].filterBeta,
+        filterMinCF: TRACK.filterMinCF, filterBeta: TRACK.filterBeta,
       });
       const { renderer, scene, camera } = mindar;
       const anchor = mindar.addAnchor(0);
-      anchor.group.add(plane);
+      // 花序不直接掛在 anchor 上，而是掛在經過防抖的 follower 上
+      const follower = new THREE.Group();
+      follower.matrixAutoUpdate = false; follower.visible = false;
+      follower.add(plane); scene.add(follower);
       anchor.onTargetFound = () => { playing = true; $('hint').classList.add('hidden'); };
       anchor.onTargetLost = () => { playing = false; $('hint').classList.remove('hidden'); };
       await mindar.start();
       $('start').classList.add('hidden'); $('hint').classList.remove('hidden');
-      renderer.setAnimationLoop(() => { step(clock.getDelta()); renderer.render(scene, camera); });
+      renderer.setAnimationLoop(() => {
+        const dt = clock.getDelta();
+        stabilize(anchor.group, follower, dt);
+        step(dt); renderer.render(scene, camera);
+      });
     } catch (e) {
       console.error(e);
       $('go').disabled = false; $('go').textContent = '開始 AR';
