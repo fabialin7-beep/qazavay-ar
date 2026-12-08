@@ -11,7 +11,7 @@
 | --- | --- |
 | `index.html` | 主頁面：MindAR 圖片辨識加上 Three.js 顯示 |
 | `bloom.js` | 花序、花、果實的生長動畫（用 canvas 畫，再當成貼圖） |
-| `assets/target.png` | 辨識圖：設計師「大葉楠去背」圖的葉冠部分 |
+| `assets/target.png` | 辨識圖：設計師「大葉楠卡-葉脈加粗」圖的葉冠部分 |
 | `assets/target.mind` | 由 `target.png` 編譯出來的 MindAR 辨識檔 |
 | `compile.html` | 重新編譯辨識檔用（需要搭配本機的上傳伺服器） |
 
@@ -19,6 +19,7 @@
 
 - `index.html` 的 `ANCHOR`：花序長出來的位置，也就是枝條頂端，以辨識圖寬度 = 1 為單位。
 - `index.html` 的 `TRACK` 和 `stabilize()`：MindAR 的追蹤平滑度，加上另一層防抖（小幅抖動壓平、真的移動時快速跟上）。
+- 鏡頭解析度：預設要求 1280×720；啟動後若畫面更新率低於每秒 20 格，會自動降回 640×480，並記住這支手機的設定。畫面左下角會顯示目前使用的解析度。
 - `bloom.js` 的 `SIZE_BOOST`：花和果的放大倍率，1 是實際比例。
 - `bloom.js` 的 `TIMELINE`：各階段的字幕和時間。
 

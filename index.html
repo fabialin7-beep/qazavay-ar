@@ -25,6 +25,7 @@
   #caption { position:fixed; left:50%; top:max(20px, env(safe-area-inset-top)); transform:translateX(-50%); z-index:5;
     background:var(--card); padding:8px 16px; border-radius:999px; font-size:16px; white-space:nowrap; opacity:0; transition:opacity .4s; }
   #replay { position:fixed; right:16px; bottom:28px; z-index:6; display:none; }
+  #res { position:fixed; left:8px; bottom:6px; z-index:6; font-size:11px; color:#fff; opacity:.55; text-shadow:0 0 3px #000; pointer-events:none; }
   .hidden { display:none !important; }
 </style>
 <script type="importmap">
@@ -50,13 +51,14 @@
 <div id="hint" class="hidden"><img src="assets/target.png" alt=""><span>請對準大葉楠的葉子</span></div>
 <div id="caption"></div>
 <button id="replay" class="ghost">↻ 重播</button>
+<div id="res"></div>
 
 <script type="module">
 import * as THREE from 'three';
 import { createBloom, TIMELINE, DURATION, PLANE_W, PLANE_H, BASE_PX } from './bloom.js';
 
 // 花序基部在辨識圖上的位置（辨識圖寬 = 1，中心為原點，y 向上）
-// 辨識圖 = 設計師「大葉楠去背」的葉冠部分
+// 辨識圖 = 設計師「大葉楠卡-葉脈加粗」的葉冠部分
 const ANCHOR = { x: -0.0145, y: -0.028 };   // 立體卡枝條頂端（兩組葉子交會處）
 
 // MindAR 內建的追蹤平滑度（平衡）
@@ -144,6 +146,27 @@ if (demo) {
   renderer.setAnimationLoop(() => { step(clock.getDelta()); renderer.render(scene, cam); });
   window.__seek = s => { t = s; }; // 測試用
 } else {
+  // ---- 鏡頭解析度：先用 1280×720（追蹤較準、較不抖），手機跑不動就自動降回 640×480 ----
+  // MindAR 開鏡頭時沒有指定解析度，很多手機會只給 640×480，所以在這裡補上。
+  let lowRes = false;
+  try { lowRes = localStorage.getItem('qazavay-lowres') === '1'; } catch (e) {}
+  const md = navigator.mediaDevices;
+  if (md && md.getUserMedia) {
+    const origGUM = md.getUserMedia.bind(md);
+    try {
+      md.getUserMedia = c => {
+        if (!lowRes && c && c.video && typeof c.video === 'object') {
+          c = { ...c, video: { ...c.video, width: { ideal: 1280 }, height: { ideal: 720 } } };
+        }
+        return origGUM(c);
+      };
+    } catch (e) { /* 無法覆寫就維持瀏覽器預設 */ }
+  }
+  const showRes = () => {
+    const v = document.querySelector('#ar video');
+    if (v && v.videoWidth) $('res').textContent = `鏡頭 ${v.videoWidth}×${v.videoHeight}${lowRes ? '（省電模式）' : ''}`;
+  };
+
   $('go').onclick = async () => {
     $('go').disabled = true; $('go').textContent = '啟動鏡頭中…';
     try {
@@ -163,11 +186,29 @@ if (demo) {
       anchor.onTargetLost = () => { playing = false; $('hint').classList.remove('hidden'); };
       await mindar.start();
       $('start').classList.add('hidden'); $('hint').classList.remove('hidden');
+      // 偵測畫面是否順暢：啟動 1 秒後量 3 秒的畫面更新率，太低就降解析度重開鏡頭
+      let probe = { start: performance.now() + 1000, frames: 0, done: lowRes };
       renderer.setAnimationLoop(() => {
         const dt = clock.getDelta();
         stabilize(anchor.group, follower, dt);
         step(dt); renderer.render(scene, camera);
+        if (!probe.done) {
+          const now = performance.now();
+          if (now >= probe.start) probe.frames++;
+          if (now >= probe.start + 3000) {
+            probe.done = true;
+            const fps = probe.frames / 3;
+            if (fps < 20) {
+              lowRes = true;
+              try { localStorage.setItem('qazavay-lowres', '1'); } catch (e) {}
+              mindar.stop();
+              anchor.group.visible = false;
+              mindar.start().then(showRes).catch(err => console.error(err));
+            }
+          }
+        }
       });
+      showRes();
     } catch (e) {
       console.error(e);
       $('go').disabled = false; $('go').textContent = '開始 AR';
