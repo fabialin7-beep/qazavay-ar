@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>大葉楠 AR 測試</title>
+<style>
+  :root { --bg:#f3efe6; --ink:#3b3a2e; --accent:#6f8a2e; --card:rgba(255,252,243,.92); }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#000; color:var(--ink);
+    font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif; overflow:hidden; }
+  #ar { position:fixed; inset:0; }
+  .screen { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:18px; padding:24px 16px; background:var(--bg); text-align:center; z-index:10; }
+  .screen h1 { margin:0; font-size:24px; letter-spacing:.05em; }
+  .screen p { margin:0; max-width:340px; line-height:1.7; font-size:15px; }
+  .screen img { width:min(300px,80vw); border-radius:10px; box-shadow:0 2px 12px rgba(0,0,0,.15); }
+  button { font:inherit; font-size:17px; padding:12px 28px; border-radius:999px; border:0;
+    background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:var(--card); color:var(--ink); font-size:14px; padding:8px 16px; }
+  a { color:var(--accent); }
+  #hint { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); z-index:5; display:flex; align-items:center; gap:12px;
+    background:var(--card); padding:10px 16px; border-radius:14px; font-size:15px; max-width:calc(100vw - 32px); }
+  #hint img { width:72px; border-radius:6px; }
+  #caption { position:fixed; left:50%; top:max(20px, env(safe-area-inset-top)); transform:translateX(-50%); z-index:5;
+    background:var(--card); padding:8px 16px; border-radius:999px; font-size:16px; white-space:nowrap; opacity:0; transition:opacity .4s; }
+  #replay { position:fixed; right:16px; bottom:28px; z-index:6; display:none; }
+  .hidden { display:none !important; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+  "mindar-image-three": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-three.prod.js"
+} }
+</script>
+</head>
+<body>
+<div id="ar"></div>
+
+<div id="start" class="screen">
+  <h1>qazavay 大葉楠</h1>
+  <p>按下開始後，打開立體卡，把手機鏡頭對準立起來的大葉楠葉子，看看花穗怎麼長出來、開花、結果。</p>
+  <img src="assets/target.png" alt="辨識圖：立體卡上的大葉楠葉片">
+  <button id="go">開始 AR</button>
+  <label style="font-size:14px">追蹤模式：<select id="track" style="font:inherit;font-size:16px;padding:4px 8px;border-radius:8px"></select></label>
+  <p style="font-size:13px;opacity:.7">測試用：可以在電腦上打開 <a href="assets/target.png" target="_blank">辨識圖</a>，用手機對著螢幕掃。<br>
+  沒有鏡頭的話可以看 <a href="?demo=1">動畫預覽</a>。</p>
+</div>
+
+<div id="hint" class="hidden"><img src="assets/target.png" alt=""><span>請對準大葉楠的葉子</span></div>
+<div id="caption"></div>
+<button id="replay" class="ghost">↻ 重播</button>
+
+<script type="module">
+import * as THREE from 'three';
+import { createBloom, TIMELINE, DURATION, PLANE_W, PLANE_H, BASE_PX } from './bloom.js';
+
+// 花序基部在辨識圖上的位置（辨識圖寬 = 1，中心為原點，y 向上）
+// 辨識圖 = 設計師「大葉楠去背」的葉冠部分
+const ANCHOR = { x: -0.0145, y: -0.028 };   // 立體卡枝條頂端（兩組葉子交會處）
+
+// 追蹤平滑度：數值越平滑越不抖，但移動時越容易「拖在後面」脫離枝條
+const TRACK = {
+  steady:     { filterMinCF: 0.0005, filterBeta: 30,   label: '穩定（較不抖、較會拖）' },
+  balanced:   { filterMinCF: 0.001,  filterBeta: 300,  label: '平衡' },
+  responsive: { filterMinCF: 0.001,  filterBeta: 1000, label: '跟手（貼緊枝條、較會抖）' },
+};
+const params = new URLSearchParams(location.search);
+const trackMode = TRACK[params.get('track')] ? params.get('track') : 'balanced';
+
+const $ = id => document.getElementById(id);
+const bloom = createBloom();
+const tex = new THREE.CanvasTexture(bloom.canvas);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
+const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+const plane = new THREE.Mesh(new THREE.PlaneGeometry(PLANE_W, PLANE_H), mat);
+const cw = bloom.canvas.width, ch = bloom.canvas.height;
+plane.position.set(ANCHOR.x - (BASE_PX.x - cw / 2) / cw * PLANE_W, ANCHOR.y + (BASE_PX.y - ch / 2) / ch * PLANE_H, 0.01);
+
+const sel = $('track');
+Object.entries(TRACK).forEach(([k, v]) => sel.add(new Option(v.label, k, false, k === trackMode)));
+sel.onchange = () => { params.set('track', sel.value); location.search = params.toString(); };
+
+let t = 0, playing = false, lastCap = -1;
+function setCaption() {
+  let idx = -1; TIMELINE.forEach((c, i) => { if (t >= c.t) idx = i; });
+  if (idx !== lastCap) { lastCap = idx; $('caption').textContent = idx >= 0 ? TIMELINE[idx].text : ''; }
+  $('caption').style.opacity = playing && idx >= 0 ? 1 : 0;
+}
+let acc = 1;
+function step(dt) {
+  if (playing) t = Math.min(t + dt, DURATION + 100); // 結束後繼續搖曳
+  acc += dt;
+  if (acc >= 1 / 30) { acc = 0; bloom.draw(t); tex.needsUpdate = true; } // 貼圖每秒更新 30 次就夠
+  setCaption();
+  $('replay').style.display = playing && t > DURATION ? 'block' : 'none';
+}
+$('replay').onclick = () => { t = 0; };
+
+const clock = new THREE.Clock();
+const demo = params.has('demo');
+
+if (demo) {
+  // ---- 無鏡頭預覽：直接把辨識圖和動畫畫在畫面上 ----
+  $('start').classList.add('hidden');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+  renderer.setClearColor(0xf3efe6);
+  $('ar').appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const ttex = await new THREE.TextureLoader().loadAsync('assets/target.png');
+  ttex.colorSpace = THREE.SRGBColorSpace;
+  const aspect = ttex.image.height / ttex.image.width;
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), new THREE.MeshBasicMaterial({ map: ttex })));
+  scene.add(plane);
+  const cam = new THREE.OrthographicCamera();
+  const fit = () => {
+    const minX = -0.55, maxX = 0.55, minY = -0.3, maxY = 0.55, cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    const vw = maxX - minX, vh = maxY - minY, sa = innerWidth / innerHeight;
+    const hw = Math.max(vw, vh * sa) / 2, hh = hw / sa;
+    Object.assign(cam, { left: cx - hw, right: cx + hw, top: cy + hh, bottom: cy - hh });
+    cam.position.z = 5; cam.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+  };
+  fit(); addEventListener('resize', fit);
+  playing = true;
+  renderer.setAnimationLoop(() => { step(clock.getDelta()); renderer.render(scene, cam); });
+  window.__seek = s => { t = s; }; // 測試用
+} else {
+  $('go').onclick = async () => {
+    $('go').disabled = true; $('go').textContent = '啟動鏡頭中…';
+    try {
+      const { MindARThree } = await import('mindar-image-three');
+      const mindar = new MindARThree({
+        container: $('ar'), imageTargetSrc: 'assets/target.mind',
+        uiScanning: 'no', uiLoading: 'yes', uiError: 'yes',
+        filterMinCF: TRACK[trackMode].filterMinCF, filterBeta: TRACK[trackMode].filterBeta,
+      });
+      const { renderer, scene, camera } = mindar;
+      const anchor = mindar.addAnchor(0);
+      anchor.group.add(plane);
+      anchor.onTargetFound = () => { playing = true; $('hint').classList.add('hidden'); };
+      anchor.onTargetLost = () => { playing = false; $('hint').classList.remove('hidden'); };
+      await mindar.start();
+      $('start').classList.add('hidden'); $('hint').classList.remove('hidden');
+      renderer.setAnimationLoop(() => { step(clock.getDelta()); renderer.render(scene, camera); });
+    } catch (e) {
+      console.error(e);
+      $('go').disabled = false; $('go').textContent = '開始 AR';
+      alert('無法開啟鏡頭：' + (e.message || e) + '\n請確認已允許相機權限，並使用 https 網址開啟。');
+    }
+  };
+}
+</script>
+</body>
+</html>
